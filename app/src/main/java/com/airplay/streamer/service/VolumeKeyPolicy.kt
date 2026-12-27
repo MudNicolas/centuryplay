@@ -28,6 +28,30 @@ internal class ReroutedVolumeMirror(private val max: Int) {
 
 /** Pure volume-key policy for MediaProjection capture on high-resolution Android TVs. */
 internal object VolumeKeyPolicy {
+    const val SYSTEM = 0
+    const val PHONE = 1
+    const val SPEAKERS = 2
+
+    fun target(foreground: String?, owner: String, selected: String, home: Boolean,
+               playingMedia: () -> Boolean?): Int = when {
+        foreground == null -> SYSTEM
+        foreground == owner || foreground == selected || home -> SPEAKERS
+        else -> when (playingMedia()) {
+            true -> PHONE
+            false -> SPEAKERS
+            null -> SYSTEM
+        }
+    }
+
+    // Android predicts one native tick per key. Match our 5% speaker step.
+    const val TICKS = 20
+    fun tick(volume: Float) = (volume * TICKS).roundToInt().coerceIn(0, TICKS)
+    fun step(volume: Float, direction: Int) =
+        (volume + direction.coerceIn(-1, 1) / TICKS.toFloat()).coerceIn(0f, 1f)
+
+    fun remote(enabled: Boolean, foreground: Boolean, target: Int) =
+        enabled && (foreground || target == SPEAKERS)
+
     const val DUPLICATE_WINDOW_MS = 150L
     fun parkedIndex(maxIndex: Int): Int = if (maxIndex >= 50) 1 else 0
     fun stepFraction(maxIndex: Int): Float = maxOf(1f / maxIndex.coerceAtLeast(1), 0.05f)

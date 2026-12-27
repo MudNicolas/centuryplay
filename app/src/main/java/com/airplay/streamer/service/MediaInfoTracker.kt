@@ -2,6 +2,8 @@ package com.airplay.streamer.service
 
 import android.content.ComponentName
 import android.content.Context
+import android.content.SharedPreferences
+import com.airplay.streamer.util.Prefs
 import android.graphics.Bitmap
 import android.media.MediaMetadata
 import android.media.session.MediaController
@@ -62,6 +64,10 @@ class MediaInfoTracker(private val context: Context) {
     @Volatile var activeController: MediaController? = null
         private set
     private var started = false
+    private val prefs = Prefs(context)
+    private val sourceListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        if (started && key == "source_package") tryRegister()
+    }
 
     private val sessionListener = MediaSessionManager.OnActiveSessionsChangedListener { list ->
         setControllers(list.orEmpty())
@@ -72,6 +78,7 @@ class MediaInfoTracker(private val context: Context) {
     fun start() {
         if (started) return
         started = true
+        prefs.raw.registerOnSharedPreferenceChangeListener(sourceListener)
         val m = context.getSystemService(Context.MEDIA_SESSION_SERVICE) as MediaSessionManager
         manager = m
         tryRegister()
@@ -86,27 +93,32 @@ class MediaInfoTracker(private val context: Context) {
             m.addOnActiveSessionsChangedListener(sessionListener, component, handler)
             setControllers(m.getActiveSessions(component))
         } catch (e: SecurityException) {
+            setControllers(emptyList())
             LogServer.log("MediaInfoTracker: no notification access; track info unavailable")
         } catch (e: Exception) {
+            setControllers(emptyList())
             LogServer.log("MediaInfoTracker: ${e.message}")
         }
     }
 
     fun stop() {
         started = false
+        prefs.raw.unregisterOnSharedPreferenceChangeListener(sourceListener)
         runCatching { manager?.removeOnActiveSessionsChangedListener(sessionListener) }
         setControllers(emptyList())
         handler.removeCallbacksAndMessages(null)
     }
 
     private fun setControllers(list: List<MediaController>) {
-        val filtered = list.filter { it.packageName != context.packageName }
+        val selected = prefs.sourcePackage
+        val filtered = list.filter { MediaControlPolicy.accepts(it.packageName, context.packageName, selected) }
         for (c in controllers) callbacks.remove(c)?.let { runCatching { c.unregisterCallback(it) } }
         controllers.clear()
         controllers.addAll(filtered)
         for (c in filtered) {
             val cb = object : MediaController.Callback() {
                 override fun onPlaybackStateChanged(state: PlaybackState?) {
+                    if (c !in controllers) return
                     val pkg = c.packageName
                     val newState = state?.state ?: PlaybackState.STATE_NONE
                     val old = lastStates.put(pkg, newState)
@@ -183,7 +195,7 @@ class MediaInfoTracker(private val context: Context) {
         }.getOrNull()
         val target = MediaControlPolicy.resolve(current, fresh, context.packageName,
             { it.packageName }, { it.sessionToken })
-        if (target == null) {
+        if (target == null || !MediaControlPolicy.accepts(target.packageName, context.packageName, prefs.sourcePackage)) {
             LogServer.log("Media control: no active source session")
             return
         }

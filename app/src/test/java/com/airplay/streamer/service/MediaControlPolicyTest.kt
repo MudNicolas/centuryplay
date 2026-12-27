@@ -12,6 +12,20 @@ class MediaControlPolicyTest {
     private fun resolve(current: Session, vararg sessions: Session) =
         MediaControlPolicy.resolve(current, sessions.toList(), proxy.player, { it.player }, { it.token })
 
+    @Test fun selectedSourceIgnoresAllOtherSessionsEvenWhenItIsAbsent() {
+        val eligible = listOf(proxy, other).filter {
+            MediaControlPolicy.accepts(it.player, proxy.player, apple.player)
+        }
+        assertTrue(eligible.isEmpty())
+        assertTrue(MediaControlPolicy.accepts(apple.player, proxy.player, apple.player))
+    }
+
+    @Test fun allAppsStillExcludesTheVolumeProxy() {
+        assertFalse(MediaControlPolicy.accepts(proxy.player, proxy.player, null))
+        assertTrue(MediaControlPolicy.accepts(other.player, proxy.player, null))
+        assertTrue(MediaControlPolicy.accepts(apple.player, proxy.player, null))
+    }
+
     @Test fun onlyTheDisplayedPlayerCanReceiveControls() {
         assertEquals(apple, resolve(apple, proxy, other, apple))
         assertNull(resolve(apple, proxy, other))

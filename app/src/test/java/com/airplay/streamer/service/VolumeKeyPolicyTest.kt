@@ -4,6 +4,41 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class VolumeKeyPolicyTest {
+    @Test fun speakerContextsDoNotDependOnBackgroundPlayback() {
+        for (pkg in listOf("centuryplay", "music", "launcher")) {
+            assertEquals(VolumeKeyPolicy.SPEAKERS,
+                VolumeKeyPolicy.target(pkg, "centuryplay", "music", pkg == "launcher") { error("unexpected query") })
+        }
+    }
+
+    @Test fun onlyAnAudibleOtherAppTakesOverTheKeys() {
+        fun target(playing: Boolean?) = VolumeKeyPolicy.target("video", "centuryplay", "music", false) { playing }
+        assertEquals(VolumeKeyPolicy.PHONE, target(true))
+        assertEquals(VolumeKeyPolicy.SPEAKERS, target(false))
+        assertEquals(VolumeKeyPolicy.SYSTEM, target(null))
+        assertEquals(VolumeKeyPolicy.SYSTEM,
+            VolumeKeyPolicy.target(null, "centuryplay", "music", false) { true })
+    }
+
+    @Test fun reEnablingInCenturyPlayOverridesStaleLocalTarget() {
+        val local = VolumeKeyPolicy.PHONE
+        assertTrue(VolumeKeyPolicy.remote(true, true, local))
+        assertFalse(VolumeKeyPolicy.remote(false, true, local))
+        assertTrue(VolumeKeyPolicy.remote(true, true, local))
+        assertFalse(VolumeKeyPolicy.remote(true, false, local))
+        assertFalse(VolumeKeyPolicy.remote(true, false, VolumeKeyPolicy.SYSTEM))
+        assertTrue(VolumeKeyPolicy.remote(true, false, VolumeKeyPolicy.SPEAKERS))
+    }
+
+    @Test fun nativeSliderPredictionMatchesOneKeyStep() {
+        for (i in 0..20) for (direction in listOf(-1, 1)) {
+            val next = VolumeKeyPolicy.step(i / 20f, direction)
+            assertEquals((i + direction).coerceIn(0, 20), VolumeKeyPolicy.tick(next))
+        }
+        assertEquals(0.42f, VolumeKeyPolicy.step(0.37f, 1), 0.0001f)
+        assertEquals(0f, VolumeKeyPolicy.step(0.01f, -1), 0.0001f)
+    }
+
     @Test fun reroutedSliderTracksRapidKeysAndMergedBroadcastsWithoutReset() {
         val mirror = ReroutedVolumeMirror(150)
         var phone = 75

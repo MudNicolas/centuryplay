@@ -1,6 +1,9 @@
 package com.airplay.streamer.service
 
 internal object MediaControlPolicy {
+    fun accepts(pkg: String, own: String, selected: String?): Boolean =
+        pkg != own && (selected == null || pkg == selected)
+
     /** Follow a replaced session only within the same player. Never target our volume proxy. */
     fun <T> resolve(
         current: T?, sessions: List<T>?, ownPackage: String,

@@ -231,7 +231,7 @@
                 android:layout_gravity="bottom"
                 android:layout_marginEnd="12dp"
                 android:layout_marginBottom="12dp"
-                android:visibility="gone"
+                android:visibility="visible"
                 app:cardBackgroundColor="?attr/colorSurfaceContainerHigh"
                 app:cardCornerRadius="28dp"
                 tools:visibility="visible">
@@ -252,16 +252,32 @@
                         android:gravity="center_vertical"
                         android:orientation="horizontal">
 
-                        <com.google.android.material.imageview.ShapeableImageView
-                            android:id="@+id/albumArt"
+                        <FrameLayout
+                            android:id="@+id/sourceButton"
                             android:layout_width="56dp"
                             android:layout_height="56dp"
-                            android:background="?attr/colorSecondaryContainer"
-                            android:contentDescription="@null"
-                            android:padding="0dp"
-                            android:scaleType="centerCrop"
-                            android:src="@drawable/ic_music_note"
-                            app:shapeAppearanceOverlay="@style/ShapeAppearance.AirPlay.MediumComponent" />
+                            android:foreground="?attr/selectableItemBackground">
+                            <com.google.android.material.imageview.ShapeableImageView
+                                android:id="@+id/albumArt"
+                                android:layout_width="match_parent"
+                                android:layout_height="match_parent"
+                                android:background="?attr/colorSecondaryContainer"
+                                android:contentDescription="@null"
+                                android:padding="0dp"
+                                android:scaleType="centerCrop"
+                                android:src="@drawable/ic_music_note"
+                                app:shapeAppearanceOverlay="@style/ShapeAppearance.AirPlay.MediumComponent" />
+
+                            <ImageView
+                                android:id="@+id/sourceBadge"
+                                android:layout_width="26dp"
+                                android:layout_height="26dp"
+                                android:layout_gravity="bottom|end"
+                                android:padding="2dp"
+                                android:background="@drawable/source_badge"
+                                android:importantForAccessibility="no"
+                                android:visibility="gone" />
+                        </FrameLayout>
 
                         <LinearLayout
                             android:layout_width="0dp"

@@ -66,6 +66,16 @@ class MainActivity : AppCompatActivity() {
         updateSetupCard()
     }
 
+    private val speakerKeys = com.airplay.streamer.service.SpeakerKeys()
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        speakerKeys.focus(hasFocus)
+    }
+
+    override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean =
+        speakerKeys.handle(event) || super.dispatchKeyEvent(event)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         DynamicColors.applyToActivityIfAvailable(this)
         super.onCreate(savedInstanceState)
@@ -80,6 +90,10 @@ class MainActivity : AppCompatActivity() {
         setupList()
         if (tabletPane) renderNowPlaying(lastMedia)
         setupControls()
+        binding.sourceButton.setOnClickListener {
+            sourceTip?.dismiss()
+            chooseSource(::renderSource)
+        }
         observe()
         // Without this Android 17+ hides every speaker: ask right away. With Shizuku installed
         // the setup card's one tap grants it (its binder isn't connected yet at this point).
@@ -93,6 +107,7 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         ShizukuManager.refresh()
+        renderSource()
         viewModel.refreshTracker()
         viewModel.onForeground()
         checkForManualDevice()
@@ -378,7 +393,7 @@ class MainActivity : AppCompatActivity() {
                 while (isActive) {
                     if (binding.controlsCard.visibility == View.VISIBLE) {
                         binding.levelMeter.setProgressCompat((AudioCaptureService.level * 100).toInt(), true)
-                        val progress = viewModel.trackProgress()
+                        val progress = if (binding.playPauseButton.visibility == View.VISIBLE) viewModel.trackProgress() else null
                         binding.trackProgress.visibility = if (progress == null) View.INVISIBLE else View.VISIBLE
                         if (progress != null) binding.trackProgress.setProgressCompat((progress * 1000).toInt(), false)
                     }
@@ -407,18 +422,18 @@ class MainActivity : AppCompatActivity() {
         val streaming = session.capturing && session.speakers.isNotEmpty()
         val mediaVisible = prefs.showNowPlaying && MediaInfoTracker.hasNotificationAccess(this) &&
             (lastMedia.hasContent || streaming)
-        // Tablets in landscape keep the player pane, so the speakers grid doesn't jump around.
-        val show = streaming || mediaVisible || tabletPane
-        if ((binding.controlsCard.visibility == View.VISIBLE) != show) {
-            androidx.transition.TransitionManager.beginDelayedTransition(
-                binding.mainContent,
-                androidx.transition.ChangeBounds().setDuration(350)
-                    .setInterpolator(android.view.animation.OvershootInterpolator(1.2f))
-            )
-            binding.controlsCard.visibility = if (show) View.VISIBLE else View.GONE
+        val visible = streaming || mediaVisible || tabletPane || prefs.sourcePackage != null
+        val visibility = if (visible) View.VISIBLE else View.GONE
+        if (binding.controlsCard.visibility != visibility) {
+            binding.controlsCard.visibility = visibility
             ViewCompat.requestApplyInsets(binding.speakersRecyclerView)
         }
-        binding.nowPlayingLayout.visibility = if (mediaVisible || tabletPane) View.VISIBLE else View.GONE
+        val single = prefs.sourcePackage != null
+        binding.nowPlayingLayout.visibility = if (mediaVisible || tabletPane || single) View.VISIBLE else View.GONE
+        val controls = if (!single || (mediaVisible && lastMedia.packageName == prefs.sourcePackage)) View.VISIBLE else View.GONE
+        binding.prevButton.visibility = controls
+        binding.playPauseButton.visibility = controls
+        binding.nextButton.visibility = controls
         binding.streamingRow.visibility = if (streaming) View.VISIBLE else View.GONE
         binding.groupVolumeLayout.visibility = if (streaming) View.VISIBLE else View.GONE
         if (!streaming) return
@@ -436,10 +451,70 @@ class MainActivity : AppCompatActivity() {
         if (prefs.keepScreenOn) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     }
 
+    private var sourceName: CharSequence? = null
+    private var sourceTip: android.widget.PopupWindow? = null
+
+    override fun onPause() {
+        sourceTip?.dismiss()
+        super.onPause()
+    }
+
+    private fun renderSource() {
+        val pkg = prefs.sourcePackage
+        val app = pkg?.let { runCatching { packageManager.getApplicationInfo(it, 0) }.getOrNull() }
+        sourceName = app?.loadLabel(packageManager) ?: pkg
+        binding.sourceButton.apply {
+            isClickable = pkg != null
+            isFocusable = pkg != null
+            contentDescription = pkg?.let { getString(R.string.source_button, sourceName) }
+            tooltipText = contentDescription
+        }
+        binding.sourceBadge.visibility = if (pkg == null) View.GONE else View.VISIBLE
+        binding.sourceBadge.setImageDrawable(app?.loadIcon(packageManager) ?: packageManager.defaultActivityIcon)
+        renderNowPlaying(viewModel.mediaInfo.value)
+        if (pkg != null && !prefs.raw.getBoolean("source_cover_tip_seen", false)) {
+            binding.sourceButton.post { showCoverTip() }
+        }
+    }
+
+    private fun showCoverTip() {
+        val anchor = binding.sourceButton
+        if (!anchor.isShown || !anchor.isClickable || sourceTip != null ||
+            !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return
+        val tip = TextView(this).apply {
+            setText(R.string.source_cover_tip)
+            setPadding(dp(16), dp(10), dp(16), dp(10))
+            setTextColor(MaterialColors.getColor(this, com.google.android.material.R.attr.colorOnPrimary))
+            background = android.graphics.drawable.GradientDrawable().apply {
+                cornerRadius = dp(16).toFloat()
+                setColor(MaterialColors.getColor(anchor, com.google.android.material.R.attr.colorPrimary))
+            }
+            maxWidth = resources.displayMetrics.widthPixels - dp(64)
+            measure(View.MeasureSpec.UNSPECIFIED, View.MeasureSpec.UNSPECIFIED)
+        }
+        val popup = android.widget.PopupWindow(tip, tip.measuredWidth, tip.measuredHeight, false)
+        popup.isTouchable = false
+        popup.elevation = dp(4).toFloat()
+        popup.setOnDismissListener { sourceTip = null }
+        val pos = IntArray(2)
+        anchor.getLocationInWindow(pos)
+        val offset = if (pos[1] > tip.measuredHeight + dp(40))
+            -anchor.height - tip.measuredHeight - dp(10) else dp(10)
+        popup.showAsDropDown(anchor, 0, offset)
+        sourceTip = popup
+        prefs.raw.edit().putBoolean("source_cover_tip_seen", true).apply()
+        anchor.postDelayed({ popup.dismiss() }, 5500)
+    }
+
     private fun renderNowPlaying(info: MediaInfoTracker.MediaInfo) {
         lastMedia = info
         renderBottomPanel()
-        if (info.hasContent) {
+        val selected = prefs.sourcePackage
+        val compact = selected != null && (!prefs.showNowPlaying || info.packageName != selected || !info.hasContent)
+        if (compact) {
+            binding.nowPlayingTitle.text = sourceName ?: selected
+            binding.nowPlayingArtist.setText(R.string.source_cover_tip)
+        } else if (info.hasContent) {
             binding.nowPlayingTitle.text = (info.title ?: "").lowercase()
             binding.nowPlayingArtist.text = (info.artist ?: getString(R.string.unknown_artist)).lowercase()
         } else {
@@ -447,7 +522,7 @@ class MainActivity : AppCompatActivity() {
             binding.nowPlayingArtist.text = getString(R.string.play_something)
         }
         binding.playPauseButton.setImageResource(if (info.isPlaying) R.drawable.ic_pause else R.drawable.ic_play)
-        if (info.albumArt != null) {
+        if (!compact && info.albumArt != null) {
             binding.albumArt.imageTintList = null
             binding.albumArt.setContentPadding(0, 0, 0, 0)
             binding.albumArt.setImageBitmap(info.albumArt)

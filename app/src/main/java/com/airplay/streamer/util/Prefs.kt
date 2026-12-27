@@ -12,6 +12,35 @@ class Prefs(context: Context) {
     val raw: SharedPreferences = app.getSharedPreferences(NAME, Context.MODE_PRIVATE)
     private val secrets: SharedPreferences = app.getSharedPreferences("airplay_secrets", Context.MODE_PRIVATE)
 
+    // Persist the package, since Android may reuse a UID after an uninstall.
+    var sourcePackage: String?
+        get() = raw.getString("source_package", null)
+        set(value) {
+            raw.edit().putString("source_package", value).apply {
+                if (value != null) putString("last_source_package", value)
+                else sourcePackage?.let { putString("last_source_package", it) }
+            }.apply()
+        }
+
+    val lastSourcePackage: String?
+        get() = sourcePackage ?: raw.getString("last_source_package", null)?.takeUnless { it in hiddenMediaApps }
+
+    val extraMediaApps: Set<String>
+        get() = raw.getStringSet("extra_media_apps", null).orEmpty()
+
+    val hiddenMediaApps: Set<String>
+        get() = raw.getStringSet("hidden_media_apps", null).orEmpty()
+
+    fun rememberMediaApp(pkg: String) {
+        raw.edit().putStringSet("extra_media_apps", extraMediaApps + pkg)
+            .putStringSet("hidden_media_apps", hiddenMediaApps - pkg).apply()
+    }
+
+    fun hideMediaApps(packages: Set<String>) {
+        raw.edit().putStringSet("extra_media_apps", extraMediaApps - packages)
+            .putStringSet("hidden_media_apps", hiddenMediaApps + packages).apply()
+    }
+
     var audioQuality: AudioQuality
         get() = AudioQuality.values().firstOrNull { it.name == raw.getString("audio_quality", null) } ?: AudioQuality.AUTO
         set(v) = raw.edit().putString("audio_quality", v.name).apply()

@@ -18,8 +18,8 @@ object StreamController {
     /** True if a speaker can be connected right now without showing any UI. */
     fun canConnectSilently(context: Context): Boolean {
         if (!hasRuntimePermissions(context)) return false
-        if (AudioCaptureService.hasActiveProjection) return true
         if (AudioCaptureService.state.value.capturing) return true
+        if (AudioCaptureService.hasActiveProjection && Prefs(context).sourcePackage == null) return true
         return shizukuCaptureAvailable(context)
     }
 

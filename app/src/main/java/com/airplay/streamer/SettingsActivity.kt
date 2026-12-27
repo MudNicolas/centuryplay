@@ -50,6 +50,16 @@ class SettingsActivity : AppCompatActivity() {
     private lateinit var container: LinearLayout
     private val refreshers = mutableListOf<() -> Unit>()
 
+    private val speakerKeys = com.airplay.streamer.service.SpeakerKeys()
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        speakerKeys.focus(hasFocus)
+    }
+
+    override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean =
+        speakerKeys.handle(event) || super.dispatchKeyEvent(event)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         DynamicColors.applyToActivityIfAvailable(this)
         super.onCreate(savedInstanceState)
@@ -118,6 +128,25 @@ class SettingsActivity : AppCompatActivity() {
     private fun build() {
         shizukuCard()
         section(getString(R.string.streaming))
+        val sourceModes = arrayOf(getString(R.string.source_system), getString(R.string.source_single))
+        fun mode() = if (prefs.sourcePackage == null) 0 else 1
+        action(getString(R.string.source_mode), { sourceModes[mode()] }) {
+            MaterialAlertDialogBuilder(this)
+                .setTitle(R.string.source_mode)
+                .setSingleChoiceItems(sourceModes, mode()) { dialog, index ->
+                    dialog.dismiss()
+                    if (index != mode()) {
+                        val last = prefs.lastSourcePackage?.takeIf {
+                            runCatching { packageManager.getApplicationInfo(it, 0).enabled }.getOrDefault(false)
+                        }
+                        val refresh = { refreshers.forEach { it() } }
+                        if (index == 1 && last == null) chooseSource(refresh)
+                        else changeSource(if (index == 0) null else last, refresh)
+                    }
+                }.show()
+        }
+        val muteRow = switch(getString(R.string.silent), getString(R.string.silent_desc), prefs.silencePhone) { prefs.silencePhone = it }
+        refreshers += { muteRow.visibility = if (mode() == 0) android.view.View.VISIBLE else android.view.View.GONE }
         slider(
             getString(R.string.latency), getString(R.string.latency_desc),
             0.15f, 4f, 0.05f, prefs.latencyMs / 1000f, { getString(R.string.duration_seconds, it) }
@@ -150,8 +179,10 @@ class SettingsActivity : AppCompatActivity() {
         switch(getString(R.string.metadata), getString(R.string.metadata_desc), prefs.sendMetadata) { prefs.sendMetadata = it }
 
         section(getString(R.string.phone))
-        switch(getString(R.string.silent), getString(R.string.silent_desc), prefs.silencePhone) { prefs.silencePhone = it }
-        switch(getString(R.string.volume_keys), getString(R.string.volume_keys_desc), prefs.volumeKeysControlSpeakers) { prefs.volumeKeysControlSpeakers = it }
+        switch(getString(R.string.volume_keys), getString(R.string.volume_keys_desc), prefs.volumeKeysControlSpeakers) {
+            prefs.volumeKeysControlSpeakers = it
+            AudioCaptureService.instance?.refreshVolumeKeys()
+        }
         slider(getString(R.string.auto_stop), getString(R.string.auto_stop_desc), 0f, 60f, 5f, prefs.autoStopMinutes.toFloat(),
             { if (it < 1f) getString(R.string.never) else getString(R.string.duration_minutes, it.toInt()) }) { prefs.autoStopMinutes = it.toInt() }
         switch(getString(R.string.auto_play), getString(R.string.auto_play_desc), prefs.autoPlay) { prefs.autoPlay = it }
@@ -433,7 +464,7 @@ class SettingsActivity : AppCompatActivity() {
         return sum
     }
 
-    private fun switch(title: String, summary: String, value: Boolean, onChange: (Boolean) -> Unit) {
+    private fun switch(title: String, summary: String, value: Boolean, onChange: (Boolean) -> Unit): LinearLayout {
         val r = row()
         texts(r, title, summary)
         val sw = MaterialSwitch(this).apply { isChecked = value; setOnCheckedChangeListener { _, c -> onChange(c) } }
@@ -442,14 +473,16 @@ class SettingsActivity : AppCompatActivity() {
         ).apply { marginStart = dp(16) })
         r.setOnClickListener { sw.toggle() }
         container.addView(r)
+        return r
     }
 
-    private fun action(title: String, summary: () -> String, onClick: () -> Unit) {
+    private fun action(title: String, summary: () -> String, onClick: () -> Unit): LinearLayout {
         val r = row()
         val sum = texts(r, title, summary())
         refreshers += { sum.text = summary() }
         r.setOnClickListener { onClick() }
         container.addView(r)
+        return r
     }
 
     private fun slider(

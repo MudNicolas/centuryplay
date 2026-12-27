@@ -125,9 +125,9 @@
     <string name="metadata_desc">向带屏幕的音箱发送曲名、艺人、封面和播放进度。</string>
     <string name="phone">手机</string>
     <string name="silent">投放时手机静音</string>
-    <string name="silent_desc">仅将手机扬声器静音，不影响投放音量。</string>
+    <string name="silent_desc">投放时关闭手机本地播放，不影响音箱音量。</string>
     <string name="volume_keys">用音量键控制音箱</string>
-    <string name="volume_keys_desc">投放时，可用手机音量键和系统音量面板调节 AirPlay 音箱的音量。</string>
+    <string name="volume_keys_desc">单应用投放时，在其他正播放媒体的应用中调节手机音量，在桌面、投放应用和 CenturyPlay 中调节音箱音量。</string>
     <string name="auto_stop">无声时自动停止投放</string>
     <string name="auto_stop_desc">连续无声达到设定时长后，自动停止投放以节省电量。设为 0 表示永不停止。</string>
     <string name="auto_play">自动投放到音箱</string>
@@ -238,4 +238,21 @@
     <string name="pcm_hd">24 位 / 48 kHz</string>
     <string name="logs_title">centuryplay 日志</string>
     <string name="logs_heading">%1$s（每 2 秒自动刷新）</string>
+    <string name="source_button">当前投放应用为 %1$s，点按切换</string>
+    <string name="source_title">选择投放应用</string>
+    <string name="source_unavailable">指定应用需要 Android 13 或更高版本，请启动并授权 Shizuku，开启 Shizuku 音频捕获。</string>
+    <string name="source_failed">无法单独投放该应用。请检查应用和 Shizuku 状态，或重新选择应用。</string>
+    <string name="source_busy">正在连接，请稍后再切换应用</string>
+    <string name="source_search">搜索应用</string>
+    <string name="source_switch">切换应用会暂停原播放器并重新连接音箱。</string>
+    <string name="source_hint">仅显示可能的媒体应用。找不到时，可在列表底部手动添加。</string>
+    <string name="source_mode">投放模式</string>
+    <string name="source_system">系统媒体音播放</string>
+    <string name="source_single">单应用播放</string>
+    <string name="source_add">手动添加应用</string>
+    <string name="source_manual_hint">选择后会切换到该应用，并将它保留在媒体应用列表中。</string>
+    <string name="source_uid_conflict">无法确认该应用独占音频 UID，已停止投放，避免传出其他应用的声音。</string>
+    <string name="source_cover_tip">点按封面，切换投放应用</string>
+    <string name="source_remove">移除应用</string>
+    <string name="source_kept">已从列表移除，当前投放应用保持不变。可通过“手动添加应用”恢复。</string>
 </resources>

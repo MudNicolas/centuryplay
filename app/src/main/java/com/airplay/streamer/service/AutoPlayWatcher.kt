@@ -68,6 +68,7 @@ class AutoPlayWatcher(private val context: Context) {
                     return@launch
                 }
                 LogServer.log("Auto-play: $pkg started → ${devices.joinToString { it.displayName }}")
+                if (!MediaControlPolicy.accepts(pkg, context.packageName, prefs.sourcePackage)) return@launch
                 devices.forEach { StreamController.connect(context, it) }
             } finally {
                 repo.stopDiscovery()

@@ -98,6 +98,11 @@ class MediaProjectionConsentActivity : AppCompatActivity() {
             finish()
             return
         }
+        if (com.airplay.streamer.util.Prefs(this).sourcePackage != null) {
+            Toast.makeText(this, R.string.source_unavailable, Toast.LENGTH_LONG).show()
+            finish()
+            return
+        }
         val manager = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
         // Android 14+ defaults the dialog to "a single app", which confuses users (GitHub #2/#5)
         // and isn't what audio capture needs: ask for the whole display directly.

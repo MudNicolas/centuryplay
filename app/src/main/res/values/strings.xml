@@ -134,9 +134,9 @@
     <string name="metadata_desc">send song title, artist, artwork and progress to speakers with a display.</string>
     <string name="phone">phone</string>
     <string name="silent">keep phone silent</string>
-    <string name="silent_desc">mute the phone\'s own speaker while streaming (the stream itself is unaffected).</string>
+    <string name="silent_desc">Silence local playback while streaming without changing speaker volume.</string>
     <string name="volume_keys">volume buttons control speakers</string>
-    <string name="volume_keys_desc">hardware volume keys and the system volume panel adjust the airplay speakers while streaming.</string>
+    <string name="volume_keys_desc">In single-app mode, adjust phone volume in other apps playing media and speaker volume on the home screen, in CenturyPlay and in the selected app.</string>
     <string name="auto_stop">stop after silence</string>
     <string name="auto_stop_desc">stop streaming when nothing has played for this long, to save battery. 0 = never.</string>
     <string name="auto_play">auto-play on my speakers</string>
@@ -248,4 +248,21 @@
     <string name="pcm_hd">24-bit / 48 kHz</string>
     <string name="logs_title">centuryplay logs</string>
     <string name="logs_heading">%1$s (auto-refresh 2s)</string>
+    <string name="source_button">Streaming %1$s. Tap to change app</string>
+    <string name="source_title">Choose audio source</string>
+    <string name="source_unavailable">For per-app audio, use Android 13 or later, start and authorize Shizuku, and enable Shizuku capture.</string>
+    <string name="source_failed">Could not isolate this app. Check the app and Shizuku or choose another source.</string>
+    <string name="source_busy">Wait for the connection to finish before switching apps.</string>
+    <string name="source_search">Search apps</string>
+    <string name="source_switch">Switching pauses the previous player and reconnects the speakers.</string>
+    <string name="source_hint">Likely media apps are listed. Add missing apps at the bottom of the list.</string>
+    <string name="source_mode">Streaming mode</string>
+    <string name="source_system">System media audio</string>
+    <string name="source_single">Single app</string>
+    <string name="source_add">Add an app manually</string>
+    <string name="source_manual_hint">Select an app to stream it and keep it in the media list.</string>
+    <string name="source_uid_conflict">Could not verify exclusive use of this audio UID. Streaming stopped to avoid sending audio from other apps.</string>
+    <string name="source_cover_tip">Tap the cover to switch apps</string>
+    <string name="source_remove">Remove apps</string>
+    <string name="source_kept">Removed from the list. The current source stays selected. Add the app manually to restore it.</string>
 </resources>

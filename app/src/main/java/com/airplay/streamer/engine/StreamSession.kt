@@ -4,6 +4,8 @@ import com.airplay.streamer.discovery.AirPlayDevice
 import com.airplay.streamer.util.LogServer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -14,6 +16,23 @@ import kotlinx.coroutines.launch
 import java.util.concurrent.ConcurrentHashMap
 
 enum class SpeakerStatus { CONNECTING, PLAYING, RECONNECTING, NEEDS_PASSWORD, NEEDS_PIN, NEEDS_ACCEPT, FAILED }
+
+/** A slow SET_PARAMETER can have at most one pending replacement per speaker. */
+internal class SpeakerVolumeSender(scope: CoroutineScope, sendLatest: () -> Unit) {
+    private val changes = Channel<Unit>(Channel.CONFLATED)
+    private val job = scope.launch(Dispatchers.IO) {
+        for (change in changes) {
+            if (!isActive) break
+            sendLatest()
+        }
+    }
+
+    fun request() { changes.trySend(Unit) }
+    fun cancel() {
+        changes.cancel()
+        job.cancel()
+    }
+}
 
 data class SpeakerState(
     val identity: String,
@@ -99,11 +118,14 @@ class StreamSession(
     private val _state = MutableStateFlow(SessionState())
     val state: StateFlow<SessionState> = _state.asStateFlow()
 
-    private class Entry(val device: AirPlayDevice) {
+    private class Entry(val device: AirPlayDevice, scope: CoroutineScope) {
         @Volatile var sink: AudioSink? = null
         @Volatile var job: Job? = null
         @Volatile var volume: Float = 0.5f
         @Volatile var removed = false
+        val volumeSender = SpeakerVolumeSender(scope) {
+            if (!removed) sink?.setVolume(volume)
+        }
         @Volatile var forcedTransport: Transport? = null
         var standardOnly = false
         var retryNtp = false
@@ -145,6 +167,7 @@ class StreamSession(
         }
     }
 
+    val devices: List<AirPlayDevice> get() = entries.values.map { it.device }
     val deviceIdentities: Set<String> get() = entries.keys.toSet()
 
     fun contains(identity: String) = entries.containsKey(identity)
@@ -152,7 +175,7 @@ class StreamSession(
     fun addDevice(device: AirPlayDevice) {
         val existing = entries[device.identity]
         if (existing != null && existing.job?.isActive == true) return
-        val entry = existing ?: Entry(device).also {
+        val entry = existing ?: Entry(device, scope).also {
             it.volume = initialVolumeFor(device.identity)
             entries[device.identity] = it
         }
@@ -163,6 +186,7 @@ class StreamSession(
     fun removeDevice(identity: String) {
         val entry = entries.remove(identity) ?: return
         entry.removed = true
+        entry.volumeSender.cancel()
         entry.job?.cancel()
         val sink = entry.sink
         entry.sink = null
@@ -207,9 +231,11 @@ class StreamSession(
                     return
                 }
                 sink.listener = this
-                sink.setVolume(entry.volume)
+                val initialLevel = entry.volume
+                sink.setVolume(initialLevel)
                 lastMetadata?.let { sink.setMetadata(it) }
                 entry.sink = sink
+                if (entry.volume != initialLevel) entry.volumeSender.request()
                 engine.addSink(sink)
                 setSpeaker(device, SpeakerStatus.PLAYING, entry.volume, transport, null, sink.stats())
                 playedOnce = true
@@ -296,8 +322,7 @@ class StreamSession(
         val entry = entries[identity] ?: return
         entry.volume = volume.coerceIn(0f, 1f)
         _state.update { s -> s.copy(speakers = s.speakers.map { if (it.identity == identity) it.copy(volume = entry.volume) else it }) }
-        val sink = entry.sink ?: return
-        scope.launch { sink.setVolume(entry.volume) }
+        if (entry.sink != null) entry.volumeSender.request()
     }
 
     /** Group volume = loudest speaker; changing it scales every speaker proportionally. */
@@ -356,7 +381,12 @@ class StreamSession(
     fun stop() {
         pinRequests.values.forEach { it.complete(null) }
         engine.stop()
-        val sinks = entries.values.mapNotNull { e -> e.removed = true; e.job?.cancel(); e.sink }
+        val sinks = entries.values.mapNotNull { e ->
+            e.removed = true
+            e.job?.cancel()
+            e.volumeSender.cancel()
+            e.sink
+        }
         entries.clear()
         sinks.forEach { it.listener = null; runCatching { it.disconnect() } }
         engine.context.release()

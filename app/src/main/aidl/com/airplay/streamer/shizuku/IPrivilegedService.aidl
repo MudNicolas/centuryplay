@@ -22,4 +22,11 @@ interface IPrivilegedService {
 
     // Success guarantees packed 24-bit little-endian stereo at 48 kHz.
     ParcelFileDescriptor startHdCapture(boolean keepLocalPlayback, in int[] usages) = 6;
+    // Exclusive loopback only. Never retry this with an unrestricted mix.
+    ParcelFileDescriptor startAppCapture(int uid, in int[] usages, boolean hd) = 7;
+    // Only the decision crosses Binder. No foreground app history is collected.
+    int volumeTarget(String owner, String selected) = 8;
+
+    // Query as shell so package visibility cannot hide a second UID owner.
+    boolean hasExclusiveUid(int uid, String selected) = 9;
 }

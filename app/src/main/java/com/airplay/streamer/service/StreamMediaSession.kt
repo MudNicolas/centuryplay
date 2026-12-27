@@ -3,13 +3,14 @@ package com.airplay.streamer.service
 import android.content.Context
 import android.graphics.Bitmap
 import android.media.MediaMetadata
+import android.media.AudioAttributes
+import android.media.AudioManager
 import android.media.VolumeProvider
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
 import android.os.Handler
 import android.os.Looper
 import com.airplay.streamer.util.LogServer
-import kotlin.math.roundToInt
 
 /**
  * Our own media session while streaming. It plays "remotely" through a [VolumeProvider],
@@ -27,20 +28,39 @@ class StreamMediaSession(
 ) {
     private val handler = Handler(Looper.getMainLooper())
     val session = MediaSession(context, "centuryplay-stream")
-    private var volumeSteps = 100 // 0..100
-
-    private val volumeProvider = object : VolumeProvider(VOLUME_CONTROL_ABSOLUTE, MAX, 60) {
+    private var remote = false
+    private var group = 0.6f
+    private val local = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).build()
+    private val volumeProvider = object : VolumeProvider(
+        VOLUME_CONTROL_ABSOLUTE, VolumeKeyPolicy.TICKS, VolumeKeyPolicy.tick(group)
+    ) {
         override fun onSetVolumeTo(volume: Int) {
-            val v = volume.coerceIn(0, MAX)
-            currentVolume = v
-            onVolume(v / MAX.toFloat())
+            if (!remote || !session.isActive) return
+            setVolume((volume.toFloat() / VolumeKeyPolicy.TICKS).coerceIn(0f, 1f))
+            onVolume(group)
         }
 
         override fun onAdjustVolume(direction: Int) {
-            val v = (currentVolume + direction * STEP).coerceIn(0, MAX)
-            currentVolume = v
-            onVolume(v / MAX.toFloat())
+            if (!remote || !session.isActive || (direction != AudioManager.ADJUST_RAISE && direction != AudioManager.ADJUST_LOWER)) return
+            setVolume(VolumeKeyPolicy.step(group, direction))
+            onVolume(group)
         }
+    }
+
+    fun routeKeys(toSpeakers: Boolean) {
+        if (remote == toSpeakers) return
+        remote = toSpeakers
+        if (remote) {
+            session.setPlaybackToRemote(volumeProvider)
+            if (session.isActive && tracker.mediaInfo.value.isPlaying) reclaimVolumeKeys()
+        } else {
+            session.setPlaybackToLocal(local)
+        }
+    }
+
+    fun adjustFromActivity(direction: Int) {
+        routeKeys(true)
+        session.controller.adjustVolume(direction, AudioManager.FLAG_SHOW_UI)
     }
 
     init {
@@ -51,7 +71,6 @@ class StreamMediaSession(
             override fun onSkipToPrevious() { tracker.previous() }
             override fun onStop() { tracker.pause() }
         }, handler)
-        session.setPlaybackToRemote(volumeProvider)
     }
 
     fun activate(title: String) {
@@ -78,24 +97,20 @@ class StreamMediaSession(
 
     /** Reflect the speakers' (group) volume in the system slider. */
     fun setVolume(volume: Float) {
-        volumeProvider.currentVolume = (volume * MAX).roundToInt().coerceIn(0, MAX)
-    }
-
-    private val restorePlayback = Runnable {
-        if (session.isActive) setPlaying(tracker.mediaInfo.value.isPlaying)
+        group = volume
+        val tick = VolumeKeyPolicy.tick(volume)
+        if (volumeProvider.currentVolume != tick) volumeProvider.currentVolume = tick
     }
 
     fun syncPlayback(playing: Boolean) {
-        handler.removeCallbacks(restorePlayback)
         if (session.isActive) setPlaying(playing)
     }
 
     /** Move back to the top of the volume-key priority list after another app started playing. */
     fun reclaimVolumeKeys() {
-        if (!session.isActive) return
+        if (!session.isActive || !remote || !tracker.mediaInfo.value.isPlaying) return
         setPlaying(false)
-        handler.removeCallbacks(restorePlayback)
-        handler.postDelayed(restorePlayback, 150)
+        setPlaying(true)
         LogServer.log("MediaSession: reclaimed volume keys")
     }
 
@@ -117,8 +132,4 @@ class StreamMediaSession(
         session.release()
     }
 
-    companion object {
-        private const val MAX = 100
-        private const val STEP = 5
-    }
 }

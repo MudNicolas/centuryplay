@@ -156,6 +156,7 @@ class AudioCaptureService : Service() {
     private var wifiLock: WifiManager.WifiLock? = null
     private var savedMusicVolume = -1
     private var volumeReceiver: BroadcastReceiver? = null
+    private var volumeJob: Job? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private var lastArtwork: Bitmap? = null
     private var lastArtworkJpeg: ByteArray? = null
@@ -275,6 +276,16 @@ class AudioCaptureService : Service() {
         }
     }
 
+    /** Called on main. Pause the old player before changing the tracker filter. */
+    fun selectSource(pkg: String?): Boolean {
+        if (pendingConnects.get() != 0) return false
+        val devices = session?.devices.orEmpty()
+        endSession("source changed", reconnecting = devices.isNotEmpty())
+        prefs.sourcePackage = pkg
+        devices.forEach { connect(it) }
+        return true
+    }
+
     private fun disconnect(identity: String) {
         val s = session ?: return
         s.removeDevice(identity)
@@ -299,7 +310,18 @@ class AudioCaptureService : Service() {
         val pcm = prefs.preferPcm
         val tryHd = quality != AudioQuality.STANDARD && !pcm && Build.VERSION.SDK_INT >= 31 &&
             SinkFactory.transportFor(device, true, prefs.transportOverride(device.identity)) == Transport.AIRPLAY2
-        val source = openSource(tryHd) ?: run {
+        val selected = prefs.sourcePackage
+        var failure = R.string.source_failed
+        val source = openSource(tryHd, selected) { failure = it } ?: run {
+            if (selected != null) {
+                withContext(Dispatchers.Main) {
+                    val message = localized.getString(failure)
+                    android.widget.Toast.makeText(this@AudioCaptureService, message, android.widget.Toast.LENGTH_LONG).show()
+                    notifyAlert(message)
+                    stopSelfIfIdle()
+                }
+                return null
+            }
             LogServer.log("No capture source available (need consent or Shizuku)")
             pendingConsentDevice?.let { device ->
                 // Shizuku capture failed and there's no projection yet: ask for consent
@@ -349,14 +371,33 @@ class AudioCaptureService : Service() {
         return s
     }
 
-    private suspend fun openSource(tryHd: Boolean): PcmSource? {
+    private suspend fun openSource(tryHd: Boolean, selected: String?, onFailure: (Int) -> Unit): PcmSource? {
+        val uid = if (selected == null) null else {
+            if (selected == packageName) return null
+            runCatching { packageManager.getApplicationInfo(selected, 0) }.getOrNull()
+                ?.takeIf { it.enabled }?.uid ?: return null
+        }
         val formats = if (tryHd) listOf(PcmFormat.HD, PcmFormat.CD) else listOf(PcmFormat.CD)
         if (prefs.useShizukuCapture && Build.VERSION.SDK_INT >= 33) {
             val svc = ShizukuManager.awaitPrivileged(1500)
             if (svc != null) {
+                // A sharedUserId declaration alone does not mean another installed app uses it.
+                if (selected != null && uid != null) {
+                    val exclusive = runCatching { svc.hasExclusiveUid(uid, selected) }
+                        .onFailure { LogServer.log("Cannot verify audio UID: ${it.message}") }.getOrNull()
+                    if (exclusive != true) {
+                        if (exclusive == false) {
+                            LogServer.log("Cannot isolate $selected: UID $uid has other or missing owners")
+                            onFailure(R.string.source_uid_conflict)
+                        }
+                        return null
+                    }
+                }
                 for (mode in formats) try {
-                    val keepLocal = !prefs.silencePhone
-                    val pfd = if (mode == PcmFormat.HD) {
+                    val keepLocal = uid == null && !prefs.silencePhone
+                    val pfd = if (uid != null) {
+                        svc.startAppCapture(uid, prefs.captureUsages, mode == PcmFormat.HD)
+                    } else if (mode == PcmFormat.HD) {
                         svc.startHdCapture(keepLocal, prefs.captureUsages)
                     } else try {
                         svc.startCaptureForUsages(keepLocal, prefs.captureUsages)
@@ -374,7 +415,7 @@ class AudioCaptureService : Service() {
             } else if (ShizukuManager.status.value == ShizukuManager.Status.READY) {
                 // Shizuku runs and we have permission, but its helper never handed the service over:
                 // typically the Shizuku app outlived a server restart and lost its link to the server.
-                LogServer.log("Shizuku: privileged service didn't connect, falling back to MediaProjection")
+                LogServer.log("Shizuku: privileged service did not connect")
                 // Once per app process: it stays broken until the user restarts Shizuku.
                 if (!shizukuAlertShown) {
                     shizukuAlertShown = true
@@ -382,6 +423,7 @@ class AudioCaptureService : Service() {
                 }
             }
         }
+        if (selected != null) return null
         reroutedCapture = false
         val projection = mediaProjection ?: return null
         for (mode in formats) try {
@@ -421,17 +463,27 @@ class AudioCaptureService : Service() {
         val ms = StreamMediaSession(this, tracker) { v -> s.setGroupVolume(v); persistVolumes(s) }
         mediaSession = ms
         ms.activate(localized.getString(R.string.streaming_notification_text))
-        registerVolumeReceiver(s)
+        refreshVolumeKeys()
         registerNetworkCallback(s)
         startDacp(s)
 
+        // Publish volume separately. Artwork, notifications and network I/O must not
+        // gate feedback in the system volume panel.
+        sessionJobs += scope.launch(Dispatchers.Main.immediate) {
+            s.state.collect {
+                if (session === s) {
+                    val volume = s.groupVolume
+                    _volumeState.value = Math.round(volume * 100)
+                    ms.setVolume(volume)
+                }
+            }
+        }
         sessionJobs += scope.launch {
+            var lastStatus: List<Pair<String, SpeakerStatus>>? = null
             s.state.collectLatest { st ->
                 _state.value = st
                 val playing = st.speakers.filter { it.status == SpeakerStatus.PLAYING }
                 _streamingState.value = StreamingState(st.isStreaming, playing.firstOrNull()?.identity)
-                _volumeState.value = (s.groupVolume * 100).toInt()
-                ms.setVolume(s.groupVolume)
                 if (playing.isNotEmpty()) {
                     val ids = playing.map { it.identity }.toSet()
                     if (ids != prefs.lastSpeakers || !publishedShortcut) {
@@ -443,9 +495,11 @@ class AudioCaptureService : Service() {
                         )
                     }
                 }
-                withContext(Dispatchers.Main) {
+                val status = st.speakers.map { it.identity to it.status }
+                if (status != lastStatus) withContext(Dispatchers.Main) {
                     updateNotification(st)
                     com.airplay.streamer.AirPlayWidget.update(this@AudioCaptureService, st)
+                    lastStatus = status
                 }
             }
         }
@@ -517,7 +571,7 @@ class AudioCaptureService : Service() {
     }
 
     /** Ends streaming; keeps the projection (standby) so the next connect is instant. */
-    private fun endSession(reason: String) {
+    private fun endSession(reason: String, reconnecting: Boolean = false) {
         val s = session ?: return
         session = null
         LogServer.log("Ending session: $reason")
@@ -549,6 +603,10 @@ class AudioCaptureService : Service() {
         _state.value = SessionState()
         _streamingState.value = StreamingState(false)
         com.airplay.streamer.AirPlayWidget.update(this, SessionState())
+        if (reconnecting) {
+            releaseProjection()
+            return
+        }
         if (mediaProjection != null && !ShizukuManager.projectionPreApproved(this)) {
             // Keep the projection briefly so a quick reconnect needs no dialog, but not forever:
             // Android shows its screen-sharing indicator while a projection exists.
@@ -584,6 +642,56 @@ class AudioCaptureService : Service() {
 
     private fun persistVolumes(s: StreamSession) {
         for (id in s.deviceIdentities) s.volumeOf(id)?.let { prefs.setSpeakerVolume(id, it) }
+    }
+
+    /** Rebind immediately when the setting changes, including mid-session. */
+    fun refreshVolumeKeys() {
+        val s = session ?: return
+        val ms = mediaSession ?: return
+        unregisterVolumeReceiver()
+        val enabled = prefs.volumeKeysControlSpeakers
+        val selected = prefs.sourcePackage
+        if (selected == null) {
+            ms.routeKeys(enabled)
+            if (enabled) registerVolumeReceiver(s)
+            else if (reroutedCapture) restorePhoneVolume()
+            return
+        }
+        // No STREAM_MUSIC mirroring: local media retains its own level.
+        ms.routeKeys(false)
+        if (!enabled) return
+        val power = getSystemService(PowerManager::class.java)
+        val audio = getSystemService(AudioManager::class.java)
+        volumeJob = scope.launch(Dispatchers.Main.immediate) {
+            while (isActive && session === s) {
+                if (!power.isInteractive) {
+                    delay(750)
+                    continue
+                }
+                val foreground = SpeakerKeys.inApp
+                val target = if (foreground) VolumeKeyPolicy.SPEAKERS else withContext(Dispatchers.IO) {
+                    runCatching { ShizukuManager.privileged.value?.volumeTarget(packageName, selected) }
+                        .getOrNull() ?: VolumeKeyPolicy.SYSTEM
+                }
+                if (session !== s) break
+                if (foreground == SpeakerKeys.inApp) {
+                    ms.routeKeys(VolumeKeyPolicy.remote(audio.mode == AudioManager.MODE_NORMAL,
+                        foreground, target))
+                }
+                delay(250)
+            }
+        }
+    }
+
+    fun adjustFromActivity(direction: Int): Boolean {
+        val s = session ?: return false
+        val ms = mediaSession ?: return false
+        if (prefs.sourcePackage == null || !prefs.volumeKeysControlSpeakers ||
+            s.deviceIdentities.isEmpty() || getSystemService(AudioManager::class.java).mode != AudioManager.MODE_NORMAL
+        ) return false
+        ms.setVolume(s.groupVolume)
+        ms.adjustFromActivity(direction)
+        return true
     }
 
     private fun adjustGroupVolume(delta: Float) {
@@ -723,7 +831,7 @@ class AudioCaptureService : Service() {
         }
         // Background broadcasts can arrive a second late. Sample the live index as well,
         // on the same thread as the receiver, so a delayed intent cannot replay old steps.
-        if (mirror != null) sessionJobs += scope.launch(Dispatchers.Main) {
+        if (mirror != null) volumeJob = scope.launch(Dispatchers.Main) {
             while (isActive && session === s) {
                 syncVolume()
                 delay(80)
@@ -783,6 +891,8 @@ class AudioCaptureService : Service() {
     }
 
     private fun unregisterVolumeReceiver() {
+        volumeJob?.cancel()
+        volumeJob = null
         volumeReceiver?.let { runCatching { unregisterReceiver(it) } }
         volumeReceiver = null
     }

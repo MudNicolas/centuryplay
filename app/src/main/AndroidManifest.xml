@@ -2,6 +2,13 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+    </queries>
+
     <!-- Network permissions for AirPlay discovery and streaming -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
@@ -10,6 +17,8 @@
     <!-- Android 16+/17 local network protection (enforced for newer target SDKs; declared ahead). -->
     <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
     
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+
     <!-- Audio capture permission -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     

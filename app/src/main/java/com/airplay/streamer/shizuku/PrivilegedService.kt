@@ -1,7 +1,10 @@
 package com.airplay.streamer.shizuku
 
 import android.annotation.SuppressLint
+import android.app.ActivityManager
+import android.content.Intent
 import android.app.Application
+import com.airplay.streamer.service.VolumeKeyPolicy
 import android.app.Instrumentation
 import android.content.AttributionSource
 import android.content.Context
@@ -58,6 +61,38 @@ class PrivilegedService : IPrivilegedService.Stub() {
         }
     }
 
+    // Query only on the first key down. The shell can see non-anonymized playback UIDs.
+    @Suppress("DEPRECATION")
+    override fun volumeTarget(owner: String, selected: String): Int {
+        val token = Binder.clearCallingIdentity()
+        try {
+            val ctx = ShellContext.get()
+            val task = ctx.getSystemService(ActivityManager::class.java).getRunningTasks(1).firstOrNull()
+                ?: return VolumeKeyPolicy.SYSTEM
+            val pkg = task.topActivity?.packageName ?: return VolumeKeyPolicy.SYSTEM
+            val home = task.baseIntent.hasCategory(Intent.CATEGORY_HOME)
+            return VolumeKeyPolicy.target(pkg, owner, selected, home) {
+                val uid = ctx.packageManager.getApplicationInfo(pkg, 0).uid
+                val players = ctx.getSystemService(AudioManager::class.java).activePlaybackConfigurations
+                val getUid = android.media.AudioPlaybackConfiguration::class.java.getMethod("getClientUid")
+                val isActive = android.media.AudioPlaybackConfiguration::class.java.getMethod("isActive")
+                val active = players.filter {
+                    it.audioAttributes.usage in CAPTURED_USAGES && isActive.invoke(it) == true
+                }.map { getUid.invoke(it) as Int }
+                when {
+                    uid in active -> true
+                    active.any { it < 0 } -> null
+                    else -> false
+                }
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Volume target unavailable", e)
+            return VolumeKeyPolicy.SYSTEM
+        } finally {
+            Binder.restoreCallingIdentity(token)
+        }
+    }
+
     override fun startCapture(keepLocalPlayback: Boolean): ParcelFileDescriptor =
         startCaptureForUsages(keepLocalPlayback, CAPTURED_USAGES)
 
@@ -67,15 +102,30 @@ class PrivilegedService : IPrivilegedService.Stub() {
     override fun startHdCapture(keepLocalPlayback: Boolean, usages: IntArray) =
         openCapture(keepLocalPlayback, usages, PcmFormat.HD)
 
+    override fun hasExclusiveUid(uid: Int, selected: String): Boolean {
+        val token = Binder.clearCallingIdentity()
+        try {
+            val owners = ShellContext.get().packageManager.getPackagesForUid(uid)
+            return owners?.singleOrNull() == selected
+        } finally {
+            Binder.restoreCallingIdentity(token)
+        }
+    }
+
+    override fun startAppCapture(uid: Int, usages: IntArray, hd: Boolean): ParcelFileDescriptor {
+        require(uid >= Process.FIRST_APPLICATION_UID)
+        return openCapture(false, usages, if (hd) PcmFormat.HD else PcmFormat.CD, uid)
+    }
+
     @Synchronized
-    private fun openCapture(keepLocalPlayback: Boolean, usages: IntArray, format: PcmFormat): ParcelFileDescriptor {
+    private fun openCapture(keepLocalPlayback: Boolean, usages: IntArray, format: PcmFormat, uid: Int? = null): ParcelFileDescriptor {
         stopCapture()
         captureUsages = if (usages.isEmpty()) CAPTURED_USAGES else usages
         // AudioPolicy checks MODIFY_AUDIO_ROUTING against the *binder caller* (our app);
         // clear it so the check runs against this process (shell).
         val token = Binder.clearCallingIdentity()
         val rec = try {
-            createPolicyRecord(keepLocalPlayback, format).also {
+            createPolicyRecord(keepLocalPlayback, format, uid).also {
                 record = it
                 it.startChecked(format)
             }
@@ -121,7 +171,7 @@ class PrivilegedService : IPrivilegedService.Stub() {
     }
 
     @SuppressLint("PrivateApi", "DiscouragedPrivateApi")
-    private fun createPolicyRecord(keepLocal: Boolean, format: PcmFormat): AudioRecord {
+    private fun createPolicyRecord(keepLocal: Boolean, format: PcmFormat, uid: Int?): AudioRecord {
         val ruleClass = Class.forName("android.media.audiopolicy.AudioMixingRule")
         val ruleBuilderClass = Class.forName("android.media.audiopolicy.AudioMixingRule\$Builder")
         val ruleBuilder = ruleBuilderClass.getConstructor().newInstance()
@@ -131,6 +181,9 @@ class PrivilegedService : IPrivilegedService.Stub() {
         val addRule = ruleBuilderClass.getMethod("addMixRule", Int::class.javaPrimitiveType, Any::class.java)
         for (usage in captureUsages) {
             addRule.invoke(ruleBuilder, matchUsage, AudioAttributes.Builder().setUsage(usage).build())
+        }
+        if (uid != null) {
+            addRule.invoke(ruleBuilder, ruleClass.getField("RULE_MATCH_UID").getInt(null), uid)
         }
         // Note: allowPrivilegedPlaybackCapture(true) would include apps that only allow
         // capture "by system" (Apple Music), but AudioService only permits it for <=16 kHz
@@ -248,7 +301,7 @@ class PrivilegedService : IPrivilegedService.Stub() {
     }
 
     companion object {
-        const val VERSION = 6
+        const val VERSION = 9
         private const val TAG = "centuryplay-priv"
         private val CAPTURED_USAGES = intArrayOf(AudioAttributes.USAGE_MEDIA, AudioAttributes.USAGE_GAME, AudioAttributes.USAGE_UNKNOWN)
     }

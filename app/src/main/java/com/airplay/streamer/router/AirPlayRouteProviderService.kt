@@ -236,6 +236,10 @@ class AirPlayRouteProviderService : MediaRoute2ProviderService() {
     // ------------------------------------------------------------------ requests
 
     override fun onCreateSession(requestId: Long, packageName: String, routeId: String, sessionHints: Bundle?) {
+        val selected = com.airplay.streamer.util.Prefs(this).sourcePackage
+        if (selected != null && packageName != selected && packageName != this.packageName) {
+            return notifyRequestFailed(requestId, REASON_ROUTE_NOT_AVAILABLE)
+        }
         if (routeId == PHONE_ROUTE) {
             StreamController.stopAll(this)
             return notifyRequestFailed(requestId, REASON_ROUTE_NOT_AVAILABLE)
